@@ -1,18 +1,21 @@
 (function () {
   "use strict";
 
+  // Paste your Paddle client-side token here (starts with test_ or live_).
+  var PADDLE_CLIENT_TOKEN = "live_b5391ef4d8484ec03a02697da82";
+
   var COLORS = ["#e8590c", "#f59f00", "#2f9e44", "#1c7ed6", "#9c36b5", "#e03131", "#0c8599", "#d6336c"];
   var PLANS = [
     { id: 1, name: "Amazon + Shopify", price: 100, label: "Monthly Plan", inv: false,
-      platforms: ["Amazon", "Shopify"] },
+      platforms: ["Amazon", "Shopify"], paddle: "pri_01m8ed96mr71nm8k5yv8a0wdm5" },
     { id: 2, name: "Walmart + Alibaba", price: 50, label: "Monthly Plan", inv: false,
-      platforms: ["Walmart", "Alibaba"] },
+      platforms: ["Walmart", "Alibaba"], paddle: "pri_01m8ed6d1yfwey22kvm70dvzp9" },
     { id: 3, name: "eBay + Etsy", price: 40, label: "Monthly Plan", inv: false,
-      platforms: ["eBay", "Etsy"] },
+      platforms: ["eBay", "Etsy"], paddle: "pri_01m8ed4v25d2vn8p72prsy7xbd" },
     { id: 4, name: "Dropshipping", price: 120, label: "Drop Shipping Only", inv: false,
-      platforms: ["Amazon", "eBay", "Walmart", "Shopify"] },
+      platforms: ["Amazon", "eBay", "Walmart", "Shopify"], paddle: "pri_01m8ed350w6c67f9bssna0sz1g" },
     { id: 5, name: "Super Pro", price: 250, label: "All 6 Platforms", inv: true,
-      platforms: ["Amazon", "eBay", "Walmart", "Etsy", "Alibaba", "Shopify"] }
+      platforms: ["Amazon", "eBay", "Walmart", "Etsy", "Alibaba", "Shopify"], paddle: "pri_01m8ed1c2b4r6y31b0p7hbdt90" }
   ];
   var CONNECTORS = ["Amazon Seller", "eBay Account", "Walmart Seller", "Etsy Account", "Alibaba Account", "Shopify Store"];
   var TABS = [
@@ -84,20 +87,76 @@
     document.getElementById("goSignup").onclick = function () { go("signup"); };
   }
 
+  // Paddle: opens the checkout page in a new tab for the chosen plan.
+  function openCheckout(planId) {
+    var plan = PLANS.filter(function (p) { return p.id === planId; })[0];
+    if (!plan || !plan.paddle) return;
+    window.open(window.location.pathname + "?buy=" + encodeURIComponent(plan.paddle), "_blank");
+  }
+
+  function markPaid(plan) {
+    var u = getUser();
+    if (!u) return;
+    u.paid = true;
+    u.plan = plan.id;
+    saveUser(u);
+  }
+
+  function runCheckout(priceId) {
+    var plan = PLANS.filter(function (p) { return p.paddle === priceId; })[0];
+    if (!plan) {
+      view.innerHTML = '<h1>Checkout</h1><div class="card"><p>This plan was not found.</p></div>';
+      return;
+    }
+    view.innerHTML = '<h1>Checkout</h1><div class="card"><b>' + esc(plan.name) + '</b><div class="price">$' + plan.price + ' <small>/ month</small></div>' +
+      '<p class="sub" id="payMsg">Opening payment window...</p><button class="btn full" id="payBack">Back to app</button></div>';
+    document.getElementById("payBack").onclick = function () { window.location.href = window.location.pathname; };
+    var msg = document.getElementById("payMsg");
+    if (PADDLE_CLIENT_TOKEN.indexOf("YOUR_") === 0) {
+      msg.textContent = "Payment is not set up yet. Add the Paddle client token in app.js.";
+      return;
+    }
+    var s = document.createElement("script");
+    s.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
+    s.onerror = function () { msg.textContent = "Could not load Paddle. Check your internet and try again."; };
+    s.onload = function () {
+      try {
+        if (PADDLE_CLIENT_TOKEN.indexOf("test_") === 0) Paddle.Environment.set("sandbox");
+        Paddle.Initialize({
+          token: PADDLE_CLIENT_TOKEN,
+          eventCallback: function (ev) {
+            if (ev && ev.name === "checkout.completed") {
+              markPaid(plan);
+              msg.textContent = "Payment done. You can go back to the app.";
+            }
+          }
+        });
+        var opts = { items: [{ priceId: priceId, quantity: 1 }] };
+        if (session) opts.customer = { email: session };
+        Paddle.Checkout.open(opts);
+      } catch (e) {
+        msg.textContent = "Could not open checkout.";
+      }
+    };
+    document.head.appendChild(s);
+  }
+
   function home() {
-    var html = "<h1>Choose Plan</h1><p class=\"sub\">Tamu is an AI helper. It suggests products and prepares listings for you.</p>";
+    var html = "<h1>Create Your Store</h1><p class=\"sub\">Choose a plan, connect your store with your own API keys, and Tamu will help you sell.</p>";
     PLANS.forEach(function (p) {
       html += '<div class="card"><b>' + esc(p.name) + '</b><div class="price">$' + p.price + " <small>/ month</small></div>" +
         '<span class="tag ' + (p.inv ? "inv" : "") + '">' + esc(p.label) + "</span>" +
         '<div class="chips">' + p.platforms.map(chip).join("") + "</div>" +
-        '<button class="btn gold full" data-plan="' + p.id + '">Choose this plan</button></div>';
+        '<button class="btn gold full" data-plan="' + p.id + '">Buy with Paddle</button></div>';
     });
     view.innerHTML = html;
     view.querySelectorAll("[data-plan]").forEach(function (b) {
       b.onclick = function () {
         var id = Number(b.getAttribute("data-plan"));
         if (!session) { sessionStorage.setItem("tamujin:pendingPlan", String(id)); go("signup"); return; }
-        var u = getUser(); u.plan = id; saveUser(u); go("profile");
+        var u = getUser(); u.plan = id; saveUser(u);
+        openCheckout(id);
+        go("profile");
       };
     });
   }
@@ -110,6 +169,11 @@
   function inbox() {
     if (!session) return needLogin("Inbox");
     var u = getUser();
+    if (!u.paid) {
+      view.innerHTML = '<h1>Inbox</h1><div class="card"><p>Please pay for a plan first, then you can chat with Tamu.</p><br><button class="btn gold full" id="goPlans">Choose Plan</button></div>';
+      document.getElementById("goPlans").onclick = function () { go("home"); };
+      return;
+    }
     view.innerHTML = '<div class="card agent"><div class="avatar"><svg width="30" height="30" viewBox="0 0 24 24" fill="#f2c14e"><path d="M3 8l4 4 5-7 5 7 4-4-2 11H5z"/></svg></div><div><b>Tamu - Your AI Agent</b><div class="on-dot">Online</div></div></div>' +
       '<div class="chat" id="chat"></div><div class="row"><input id="msg" placeholder="Write a message" maxlength="300"><button class="btn" id="send">Send</button></div>' +
       '<p class="note">Demo replies for now. Real AI and platform connections are added by the site owner later.</p>';
@@ -163,17 +227,31 @@
     var plan = PLANS.filter(function (p) { return p.id === u.plan; })[0];
     var html = '<h1>' + esc(u.name) + '</h1><p class="sub">Plan: ' + (plan ? esc(plan.name) + " ($" + plan.price + "/month)" : "No plan chosen yet") + "</p>" +
       '<h2>Connected Accounts</h2><div class="card">';
-    CONNECTORS.forEach(function (c, i) {
-      var link = u.connectors[c];
-      html += '<div class="conn"><div>' + esc(c) + '<br><small class="' + (link ? "ok" : "no") + '">' + (link ? "Connected" : "Not Connected") + '</small></div><button class="btn ghost" data-c="' + i + '">' + (link ? "Change" : "Add New") + "</button></div>";
-    });
+    if (!plan) {
+      html += '<p>Choose a plan first to connect accounts.</p>';
+    } else if (!u.paid) {
+      html += '<p>Please pay for your plan first to connect accounts.</p>';
+    } else {
+      CONNECTORS.forEach(function (c, i) {
+        var allowed = plan.platforms.some(function (p) { return c.indexOf(p) !== -1; });
+        if (!allowed) return;
+        var cred = u.connectors[c];
+        var done = !!(cred && cred.key && cred.secret);
+        html += '<div class="conn"><div>' + esc(c) + '<br><small class="' + (done ? "ok" : "no") + '">' + (done ? "Connected" : "Not Connected") + '</small></div><button class="btn ghost" data-c="' + i + '">' + (done ? "Change" : "Add New") + "</button></div>";
+      });
+    }
     html += '</div><p class="note">Never share passwords here.</p>';
     view.innerHTML = html;
     view.querySelectorAll("[data-c]").forEach(function (b) {
       b.onclick = function () {
         var name = CONNECTORS[Number(b.getAttribute("data-c"))];
-        var link = prompt("Paste the link for: " + name);
-        if (link && link.trim()) { u.connectors[name] = link.trim().slice(0, 300); saveUser(u); profile(); }
+        var key = prompt("API Key / Client ID for: " + name);
+        if (!key || !key.trim()) return;
+        var secret = prompt("API Secret / Client Secret for: " + name);
+        if (!secret || !secret.trim()) return;
+        u.connectors[name] = { key: key.trim().slice(0, 300), secret: secret.trim().slice(0, 300) };
+        saveUser(u);
+        profile();
       };
     });
   }
@@ -230,5 +308,13 @@
 
   session = read("tamujin:session", null);
   if (session && !read(userKey(session), null)) session = null;
-  go("home");
+
+  var buy = new URLSearchParams(window.location.search).get("buy");
+  if (buy) {
+    current = "home";
+    renderNav();
+    runCheckout(buy);
+  } else {
+    go("home");
+  }
 })();
